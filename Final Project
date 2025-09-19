@@ -1,0 +1,523 @@
+#### STA 4233 / 6233
+#### Final Project - Data Exploration and Cleaning
+#### Team 8: A****** J G********, E**** K**, Jennifer Kim
+
+library(tidyverse)
+library(readxl)
+library(lubridate)
+library(purrr)
+library(fastDummies)
+library(corrplot)
+
+
+
+
+#################################################
+####        Importing the RawData.xlsx       ####
+#################################################
+
+raw_data <- read_excel("RawData.xlsx", sheet = "Raw-Data")
+calendar <- read_excel("RawData.xlsx", sheet = "Calendar")
+
+str(raw_data)
+head(raw_data)
+
+str(calendar)
+head(calendar)
+
+
+
+
+###################################################
+####        Add Quarter and Year columns       ####
+###################################################
+
+#-----------------------------------------------------------------------
+#---    Matching Receipt Date to corresponding Quarter and Year     ----
+#-----------------------------------------------------------------------
+join_year_and_quarter <- raw_data %>%
+  left_join(calendar, join_by(between(`Receipt Date`, Start_Date, End_date)))
+
+str(join_year_and_quarter)
+class(join_year_and_quarter)
+head(join_year_and_quarter)
+
+#------------------------------------------------
+#---    Filter out rows with missing data    ----
+#------------------------------------------------
+data_without_na <- na.omit(join_year_and_quarter) 
+
+head(data_without_na)
+str(data_without_na)
+sum(is.na(data_without_na))
+nrow(data_without_na)
+
+#-------------------------------------------------------------------
+#---    Drop unused columns (S.No, Start_Date, Receipt_Date)    ----
+#-------------------------------------------------------------------
+data_without_na <- select(data_without_na, -c(7:9))
+
+data_without_na
+
+nrow(data_without_na)
+sum(is.na(data_without_na))
+
+unique(data_without_na$LOB)
+unique(data_without_na$Origin)
+unique(data_without_na$`Ship Mode`)
+
+
+
+
+#########################################################################################################
+####        Split raw data by product types, origins, and shipping method. Calculate lead times      ####
+#########################################################################################################
+
+#--------------------------------------------------
+#---    Calculate lead times using difftime    ----
+#--------------------------------------------------
+
+data_with_leadtimes <- data_without_na %>%
+  mutate(`In-Transit Lead Time` = as.numeric(difftime(`Receipt Date`, `Ship Date`, units = "days")),
+         `Manufacturing Lead Time` = as.numeric(difftime(`Ship Date`, `PO Download Date`, units = "days")))
+
+data_with_leadtimes
+
+
+#-------------------------------------------------------------------------------------
+#---    Split data according to the product type, origins, and shipping method    ----
+#-------------------------------------------------------------------------------------
+split_raw_data <- function(df) {
+  
+  split_data <- df %>%
+    group_by(LOB, Origin, `Ship Mode`) %>%
+    group_split()
+  
+  return(split_data)
+  
+}
+
+split_data <- split_raw_data(data_with_leadtimes)
+
+split_data
+
+lapply(split_data, class)
+
+
+#---------------------------------------------------------------------------------------------------------------
+#---    For each combination of product type, origin, and shipping method, create new global data frames    ----
+#---------------------------------------------------------------------------------------------------------------
+### variable that will be looped through the for loop below to keep track of total number of rows
+num_of_rows <- 0
+
+### For loop that will take first item of each data frame's LOB, Origin, and Ship Mode column and combine them to 
+### assign name for that data frame, separated by "_"
+### (envir = .GlobalEnv) will pull of each data frame to the global environment
+for (i in seq_along(split_data)) {
+  
+  new_name <- paste(split_data[[i]]$LOB[1], split_data[[i]]$Origin[1], split_data[[i]]$`Ship Mode`[1], sep = "_")
+  
+  assign(new_name, split_data[[i]], envir = .GlobalEnv)
+  
+  num_of_rows <- num_of_rows + nrow(split_data[[i]])
+  
+}
+
+### Total number of rows that was looped through above matched the total number of rows of raw data without rows containing missing data
+sum(sapply(split_data, nrow))
+print(num_of_rows)
+
+## Double checking to make sure missing combinations is not present in raw data
+PA_SA_GROUND <- raw_data %>%
+  filter(LOB == "Product A", Origin == "Site A", `Ship Mode` == "GROUND")
+print(PA_SA_GROUND)
+
+PB_SA_GROUND <- raw_data %>%
+  filter(LOB == "Product B", Origin == "Site A", `Ship Mode` == "GROUND")
+print(PB_SA_GROUND)
+
+PC_SB_GROUND <- raw_data %>%
+  filter(LOB == "Product C", Origin == "Site B", `Ship Mode` == "GROUND")
+print(PC_SB_GROUND)
+
+
+
+
+###############################################
+####        Calculate mean lead times      ####
+###############################################
+
+## Goal:
+#   1. Calculate mean lead times for each product type, origin site, and shipping method
+#   2. Append mean lead times to a new data frame
+#   3. Combine the resulting data frames into one data frame
+
+#------------------------------------------------------------------------
+#---    Calculate mean lead times and append it to a new dataframe   ----
+#------------------------------------------------------------------------
+calc_mean_lead_times <- function(df) {
+  
+  ### Create a new column that contains mean lead times
+  old_df <- df %>%
+    mutate(mean_in_transit_lead_time = round(mean(df$`In-Transit Lead Time`, na.rm = TRUE), 0),
+           mean_manufacturing_lead_time = round(mean(df$`Manufacturing Lead Time`, na.rm = TRUE), 0))
+  
+  ### Create a new data frame by collecting mean lead times from each data frame that will be passed through
+  new_df <- data.frame(LOB = old_df$LOB[1],
+                       Origin = old_df$Origin[1],
+                       `Ship Mode` = old_df$`Ship Mode`[1],
+                       `PO Download Date` = old_df$`PO Download Date`[1],
+                       Quarter = old_df$Quarter[1],
+                       Year = old_df$Year[1],
+                       `Mean In-Transit Lead Time` = old_df$mean_in_transit_lead_time[1],
+                       `Mean Manufacturing Lead Time` = old_df$mean_manufacturing_lead_time[1])
+  return(new_df)
+  
+}
+
+
+#----------------------------------------------------
+#---    Combine resulting data frames into one   ----
+#----------------------------------------------------
+every_mean_lead_times <- function(df) {    
+  
+  ### Apply calc_mean_lead_times function to the list of data frames 
+  combine_together <- lapply(df, calc_mean_lead_times)
+  
+  ### Combine resulting data frames into one
+  bind_rows(combine_together)
+  
+}
+
+
+#----------------------------------------------------------
+#---    Calculate and print the resulting data frame   ----
+#----------------------------------------------------------
+mean_lead_times <- every_mean_lead_times(split_data)
+
+mean_lead_times
+
+class(mean_lead_times)
+str(mean_lead_times)
+
+
+
+
+###################################################################
+####        Merge data frames to calculate missing values      ####
+###################################################################
+
+#-----------------------------------------------------
+#---    Extract missing rows from the raw data    ----
+#-----------------------------------------------------
+rows_with_missing_dates <- raw_data %>%
+  filter(is.na(`Ship Date`))
+
+rows_with_missing_dates
+
+str(rows_with_missing_dates)
+class(rows_with_missing_dates)
+nrow(rows_with_missing_dates)
+
+
+#-------------------------------------------------------------------------------
+#---    Cleaning up mean_lead_times to join with rows_with_missing_dates    ----
+#-------------------------------------------------------------------------------
+simplified_mean_lead_times <- select(mean_lead_times, -c(4:6))
+
+simplified_mean_lead_times
+
+str(simplified_mean_lead_times)
+class(simplified_mean_lead_times)
+
+
+#--------------------------------------------------------------------------------
+#---    Left join rows_with_missing_dates with simplified_mean_lead_times    ----
+#--------------------------------------------------------------------------------
+combine_missing_dates_with_mean_lead_times <- rows_with_missing_dates %>%
+  left_join(simplified_mean_lead_times, by = c("LOB", "Origin", "Ship Mode" = "Ship.Mode"))
+
+combine_missing_dates_with_mean_lead_times
+
+str(combine_missing_dates_with_mean_lead_times)
+nrow(combine_missing_dates_with_mean_lead_times)
+
+
+#--------------------------------------
+#---    Calculate missing dates    ----
+#--------------------------------------
+calculate_missing_dates <- combine_missing_dates_with_mean_lead_times %>%
+  mutate(`Ship Date` = `PO Download Date` + days(Mean.Manufacturing.Lead.Time),
+         `Receipt Date` = `Ship Date` + days(Mean.In.Transit.Lead.Time)) %>%
+  ### Rename lead time columns to match original data 
+  rename(`In-Transit Lead Time` = Mean.In.Transit.Lead.Time,
+         `Manufacturing Lead Time` = Mean.Manufacturing.Lead.Time)
+
+calculate_missing_dates
+
+str(calculate_missing_dates)
+nrow(calculate_missing_dates)
+
+
+#----------------------------------------------------------------------------------------------
+#---    Left join calculate_missing_dates with calendar to add Quarter and Year columns    ----
+#----------------------------------------------------------------------------------------------
+join_calculate_missing_dates_with_calendar <- calculate_missing_dates %>%
+  left_join(calendar, join_by(between(`Receipt Date`, Start_Date, End_date)))
+
+join_calculate_missing_dates_with_calendar <- select(join_calculate_missing_dates_with_calendar, -c(9:11))
+
+join_calculate_missing_dates_with_calendar
+
+str(join_calculate_missing_dates_with_calendar)
+nrow(join_calculate_missing_dates_with_calendar)
+
+
+#-------------------------------------------------------------------------------------------------------------------
+#---    Merge calculate_missing_dates_with_q_and_year with the raw_q_year_leadtimes for a complete data set     ----
+#-------------------------------------------------------------------------------------------------------------------
+#str(calculate_missing_dates_with_q_and_year)
+#str(raw_q_year_leadtimes)
+
+complete_data <- data_with_leadtimes %>%
+  bind_rows(join_calculate_missing_dates_with_calendar)
+
+complete_data
+
+str(complete_data)
+
+### Check if the new complete_data matches number of rows in the raw data
+nrow(complete_data)
+nrow(raw_data)
+
+### Check for any NA values
+sum(is.na(complete_data))
+
+
+#-------------------------------------------------------------------------------------------------------------------
+#---    Merge calculate_missing_dates_with_q_and_year with the raw_q_year_leadtimes for a complete data set     ----
+#-------------------------------------------------------------------------------------------------------------------
+#str(calculate_missing_dates_with_q_and_year)
+#str(raw_q_year_leadtimes)
+
+complete_data <- data_with_leadtimes %>%
+  bind_rows(join_calculate_missing_dates_with_calendar)
+
+complete_data
+
+str(complete_data)
+
+### Check if the new complete_data matches number of rows in the raw data
+nrow(complete_data)
+nrow(raw_data)
+
+### Check for any NA values
+sum(is.na(complete_data))
+
+
+
+
+###################################
+####        Cleaning Data      ####
+###################################
+
+#--------------------------------------------
+#---    Checking for abnormal values     ----
+#--------------------------------------------
+ggplot(complete_data, aes(y = `In-Transit Lead Time`)) +
+  geom_boxplot() + 
+  labs(title = "Boxplot of In-Transit Lead Times")
+
+ggplot(complete_data, aes(y = `Manufacturing Lead Time`)) +
+  geom_boxplot() + 
+  labs(title = "Boxplot of Manufacturing Lead Times")
+
+summary(complete_data)
+
+
+#------------------------------------------
+#---    Finding upper limit values     ----
+#------------------------------------------
+### Calculating upper limit for Manufacturing Lead Time
+q3 <- quantile(complete_data$`Manufacturing Lead Time`, 0.75)
+IQR <- IQR(complete_data$`Manufacturing Lead Time`)
+
+upper_bound <- q3 + 1.5*IQR
+upper_bound
+
+### Calculating upper limit for In-Transit Lead Time
+q3_i <- quantile(complete_data$`In-Transit Lead Time`, 0.75)
+IQR_i <- IQR(complete_data$`In-Transit Lead Time`)
+
+in_transit_upper_bound <- q3_i + 1.5*IQR_i
+in_transit_upper_bound
+
+
+#--------------------------------------------------------------------------------------------
+#---    Cleaning up the `In-Transit Lead Time` and `Manufacturing Lead Time` columns     ----
+#--------------------------------------------------------------------------------------------
+### Filter out abnormal values: negative values and extreme values above the upper bound
+complete_data <- complete_data %>%
+  filter(`In-Transit Lead Time` >= 0, 
+         `Manufacturing Lead Time` >= 0, 
+         `In-Transit Lead Time` <= in_transit_upper_bound, 
+         `Manufacturing Lead Time` <= upper_bound)
+
+nrow(complete_data)
+ncol(complete_data)
+str(complete_data)
+
+
+### Checking the two cleaned lead time columns with boxplot 
+ggplot(complete_data, aes(y = `In-Transit Lead Time`)) +
+  geom_boxplot() + 
+  labs(title = "Boxplot of Cleaned In-Transit Lead Times")
+
+ggplot(complete_data, aes(y = `Manufacturing Lead Time`)) +
+  geom_boxplot() + 
+  labs(title = "Boxplot of Cleaned Manufacturing Lead Times")
+
+summary(complete_data)
+
+
+
+
+##################################
+####       Data analysis      ####
+##################################
+
+#----------------------------------
+#---    Summary Statistics     ----
+#----------------------------------
+
+# Summary statistics for the entire dataset
+summary(complete_data)
+
+# Specific statistics for numeric columns
+summary(select(complete_data, `In-Transit Lead Time`, `Manufacturing Lead Time`))
+
+
+#-------------------------------
+#---    Graphical Plots     ----
+#-------------------------------
+
+# Histograms for lead time columns
+#library(ggplot2)
+
+#histogram for In-Transit Lead Time
+ggplot(complete_data, aes(x = `In-Transit Lead Time`)) +
+  geom_histogram(binwidth = 5, fill = "red", color = "black") +
+  labs(title = "Histogram of In-Transit Lead Time", x = "Lead Time (Days)", y = "Frequency")
+
+#histogram for Manufacturing Lead Time
+ggplot(complete_data, aes(x = `Manufacturing Lead Time`)) +
+  geom_histogram(binwidth = 5, fill = "green", color = "black") +
+  labs(title = "Histogram of Manufacturing Lead Time", x = "Lead Time (Days)", y = "Frequency")
+
+# Bar plot for LOB (Line of Business)
+ggplot(complete_data, aes(x = LOB)) +
+  geom_bar(fill = "blue", color = "black") +
+  labs(title = "Bar Plot of LOB", x = "Line of Business", y = "Frequency")
+
+# Bar plot for Ship Mode
+ggplot(complete_data, aes(x = `Ship Mode`)) +
+  geom_bar(fill = "yellow", color = "black") +
+  labs(title = "Bar Plot of Ship Mode", x = "Shipping Mode", y = "Frequency")
+
+
+#-------------------------------------------------------
+#---    One-hot encode for categorical variables    ----
+#-------------------------------------------------------
+
+#library(fastDummies)
+#library(dplyr)
+
+# Check the structure of the dataset
+str(complete_data)
+
+# One-hot encode categorical variables
+complete_data_encoded <- dummy_cols(complete_data, select_columns = c("LOB", "Origin", "Ship Mode", "Quarter"), remove_first_dummy = TRUE)
+
+# Verify the structure of the encoded dataset
+str(complete_data_encoded)
+
+
+#-------------------------------------------------------
+#---    One-hot encode for categorical variables    ----
+#-------------------------------------------------------
+
+library(fastDummies)
+library(dplyr)
+
+# Check the structure of the dataset
+str(complete_data)
+
+# One-hot encode categorical variables
+complete_data_encoded <- dummy_cols(complete_data, select_columns = c("LOB", "Origin", "Ship Mode", "Quarter"), remove_first_dummy = TRUE)
+
+# Verify the structure of the encoded dataset
+str(complete_data_encoded)
+
+#---------------------------------------------------------
+#---    Calculate correlations for numeric columns    ----
+#---------------------------------------------------------
+
+# Select numeric columns for correlation calculation
+numeric_data <- select(complete_data_encoded, where(is.numeric))
+
+# Remove columns with zero variance
+numeric_data <- numeric_data %>% select_if(~var(.) != 0)
+
+# Calculate the correlation matrix
+correlation_matrix <- cor(numeric_data, use = "complete.obs")
+
+# Print the correlation matrix
+print(correlation_matrix)
+
+# Plot the correlation matrix
+library(corrplot)
+corrplot(correlation_matrix, method = "color", type = "upper", tl.col = "black", tl.srt = 45, addCoef.col = "black")
+
+#-----------------------------------------------------------------------
+#---    User-Created Function for Data Exploration and Cleaning     ----
+#-----------------------------------------------------------------------
+
+# Function to calculate median lead times for each combination of product type, origin, and shipping method
+calc_median_lead_times <- function(df) {
+  
+  # Create a new column that contains median lead times
+  old_df <- df %>%
+    mutate(median_in_transit_lead_time = round(median(df$`In-Transit Lead Time`, na.rm = TRUE), 0),
+           median_manufacturing_lead_time = round(median(df$`Manufacturing Lead Time`, na.rm = TRUE), 0))
+  
+  # Create a new data frame by collecting median lead times from each data frame that will be passed through
+  new_df <- data.frame(LOB = old_df$LOB[1],
+                       Origin = old_df$Origin[1],
+                       `Ship Mode` = old_df$`Ship Mode`[1],
+                       `PO Download Date` = old_df$`PO Download Date`[1],
+                       Quarter = old_df$Quarter[1],
+                       Year = old_df$Year[1],
+                       `Median In-Transit Lead Time` = old_df$median_in_transit_lead_time[1],
+                       `Median Manufacturing Lead Time` = old_df$median_manufacturing_lead_time[1])
+  return(new_df)
+}
+
+# Function to combine resulting data frames into one for median lead times
+every_median_lead_times <- function(df) {    
+  
+  # Apply calc_median_lead_times function to the list of data frames 
+  combine_together <- lapply(df, calc_median_lead_times)
+  
+  # Combine resulting data frames into one
+  bind_rows(combine_together)
+}
+
+# Calculate and print the resulting data frame for median lead times
+median_lead_times <- every_median_lead_times(split_data)
+
+print(median_lead_times)
+class(median_lead_times)
+str(median_lead_times)
+
+# Summary statistics for median lead times
+summary(select(median_lead_times, Median.In.Transit.Lead.Time, Median.Manufacturing.Lead.Time))
